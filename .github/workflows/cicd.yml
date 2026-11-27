@@ -42,11 +42,18 @@ jobs:
         shell: pwsh
         run: |
           $solution = ".\Rxbit.BrigadeApp\Rxbit.BrigadeApp.sln"
-          $packages = ".\Rxbit.BrigadeApp\packages"
-          New-Item -ItemType Directory -Path $packages -Force | Out-Null
-          nuget restore $solution -NonInteractive -PackagesDirectory $packages
-          if ($LASTEXITCODE -ne 0) {
-            throw "NuGet restore failed with exit code $LASTEXITCODE"
+
+          # This legacy solution has project HintPath entries pointing to both
+          # the repository-root packages folder and the solution-local folder.
+          # Restore both locations so all existing project references resolve
+          # without modifying application/project files.
+          $packageDirs = @(".\packages", ".\Rxbit.BrigadeApp\packages")
+          foreach ($packages in $packageDirs) {
+            New-Item -ItemType Directory -Path $packages -Force | Out-Null
+            nuget restore $solution -NonInteractive -PackagesDirectory $packages
+            if ($LASTEXITCODE -ne 0) {
+              throw "NuGet restore failed for '$packages' with exit code $LASTEXITCODE"
+            }
           }
 
       - name: Build solution (Release)
@@ -54,13 +61,13 @@ jobs:
         run: |
           $solution = ".\Rxbit.BrigadeApp\Rxbit.BrigadeApp.sln"
           $buildLog = Join-Path $env:RUNNER_TEMP "msbuild-release.log"
-          msbuild $solution /t:Rebuild /p:Configuration=Release '/p:Platform=Any CPU' /m /nr:false /verbosity:normal "/flp:logfile=$buildLog;verbosity=diagnostic"
+          msbuild $solution /t:Rebuild /p:Configuration=Release '/p:Platform=Any CPU' /m:1 /nr:false /verbosity:normal "/flp:logfile=$buildLog;verbosity=diagnostic"
           $buildExitCode = $LASTEXITCODE
 
           if ($buildExitCode -ne 0) {
             Write-Host "::group::MSBuild errors and failed targets"
             if (Test-Path $buildLog) {
-              Select-String -Path $buildLog -Pattern "error (MSB|CS|XAML)|: error |FAILED|Build FAILED" -Context 2,2 |
+              Select-String -Path $buildLog -Pattern "(?i)\berror\b|exception|failed|cannot be found|not found|unresolved" -Context 1,2 |
                 ForEach-Object { Write-Host $_.ToString() }
             }
             Write-Host "::endgroup::"
