@@ -4,11 +4,13 @@ on:
   push:
     branches:
       - main
+      - dev
     tags:
       - "v*"
   pull_request:
     branches:
       - main
+      - dev
   workflow_dispatch:
 
 permissions:
@@ -39,14 +41,31 @@ jobs:
       - name: Restore NuGet packages
         shell: pwsh
         run: |
-          nuget restore ".\Rxbit.BrigadeApp\Rxbit.BrigadeApp.sln" -NonInteractive -PackagesDirectory ".\Rxbit.BrigadeApp\packages"
-          if ($LASTEXITCODE -ne 0) { throw "NuGet restore failed with exit code $LASTEXITCODE" }
+          $solution = ".\Rxbit.BrigadeApp\Rxbit.BrigadeApp.sln"
+          $packages = ".\Rxbit.BrigadeApp\packages"
+          New-Item -ItemType Directory -Path $packages -Force | Out-Null
+          nuget restore $solution -NonInteractive -PackagesDirectory $packages
+          if ($LASTEXITCODE -ne 0) {
+            throw "NuGet restore failed with exit code $LASTEXITCODE"
+          }
 
       - name: Build solution (Release)
         shell: pwsh
         run: |
-          msbuild ".\Rxbit.BrigadeApp\Rxbit.BrigadeApp.sln" /t:Rebuild /p:Configuration=Release /p:Platform="Any CPU" /m /nr:false /verbosity:minimal
-          if ($LASTEXITCODE -ne 0) { throw "MSBuild failed with exit code $LASTEXITCODE" }
+          $solution = ".\Rxbit.BrigadeApp\Rxbit.BrigadeApp.sln"
+          $buildLog = Join-Path $env:RUNNER_TEMP "msbuild-release.log"
+          msbuild $solution /t:Rebuild /p:Configuration=Release '/p:Platform=Any CPU' /m /nr:false /verbosity:normal "/flp:logfile=$buildLog;verbosity=diagnostic"
+          $buildExitCode = $LASTEXITCODE
+
+          if ($buildExitCode -ne 0) {
+            Write-Host "::group::MSBuild errors and failed targets"
+            if (Test-Path $buildLog) {
+              Select-String -Path $buildLog -Pattern "error (MSB|CS|XAML)|: error |FAILED|Build FAILED" -Context 2,2 |
+                ForEach-Object { Write-Host $_.ToString() }
+            }
+            Write-Host "::endgroup::"
+            throw "MSBuild failed with exit code $buildExitCode. Full diagnostic log will be uploaded."
+          }
 
       - name: Package EXE and ZIP
         id: package
@@ -57,9 +76,10 @@ jobs:
             throw "Build output directory not found: $publishDir"
           }
 
-          $exe = Get-ChildItem -Path $publishDir -Filter "*.exe" -File -Recurse | Select-Object -First 1
+          $exe = Get-ChildItem -Path $publishDir -Filter "Rxbit.BrigadeApp.exe" -File -Recurse |
+            Select-Object -First 1
           if (-not $exe) {
-            throw "No EXE was produced under $publishDir"
+            throw "Expected application executable Rxbit.BrigadeApp.exe was not produced under $publishDir"
           }
 
           if ($env:GITHUB_REF -like "refs/tags/*") {
@@ -92,6 +112,15 @@ jobs:
             ${{ steps.package.outputs.EXE_PATH }}
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload MSBuild diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msbuild-diagnostic-${{ github.run_number }}
+          path: ${{ runner.temp }}/msbuild-release.log
+          if-no-files-found: ignore
+          retention-days: 14
 
   release:
     name: Publish GitHub Release
